@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1.0" />
+<title>Subway Runner 3D — Single File</title>
+<style>
+  *{box-sizing:border-box} html,body{height:100%}
+  body{margin:0;background:#0b0c10;color:#fff;font-family:system-ui,Segoe UI,Arial,sans-serif;display:grid;place-items:center}
+  #game{position:relative;width:min(100vw,980px);height:calc(min(100vw,980px)*.58);max-height:90vh;border-radius:16px;overflow:hidden;
+        box-shadow:0 18px 60px rgba(0,0,0,.6), inset 0 0 0 1px rgba(255,255,255,.06)}
+  canvas{display:block;width:100%;height:100%}
+  .hud{position:absolute;inset:10px 12px auto 12px;display:flex;gap:10px;align-items:center;z-index:3;font-weight:800}
+  .chip{background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.12);padding:6px 10px;border-radius:999px;box-shadow:0 6px 16px rgba(0,0,0,.3)}
+  .right{margin-left:auto;display:flex;gap:8px}
+  .btn{background:#e50914;border:none;color:#fff;font-weight:900;padding:8px 12px;border-radius:10px;cursor:pointer;
+       box-shadow:0 10px 24px rgba(229,9,20,.35)}
+  .muted{background:rgba(255,255,255,.1)}
+  .overlay{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:16px;z-index:4;background:rgba(0,0,0,.25)}
+  .card{background:rgba(10,12,18,.9);border:1px solid rgba(255,255,255,.12);padding:16px;border-radius:14px;max-width:520px}
+  .title{margin:0 0 8px}
+  .sub{opacity:.8}
+  .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}
+  .item{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);padding:10px;border-radius:12px;text-align:left}
+  .item h4{margin:0 0 6px;font-size:15px}
+  .item .buyline{display:flex;justify-content:space-between;align-items:center}
+  .touch{position:absolute;inset:auto 0 0 0;height:40%;z-index:2} /* swipe area */
+  @media (max-width:520px){ .grid{grid-template-columns:1fr} }
+</style>
+</head>
+<body>
+  <div id="game">
+    <div class="hud">
+      <div class="chip">Score: <span id="score">0</span></div>
+      <div class="chip">Coins: <span id="coins">0</span></div>
+      <div class="chip">Best: <span id="best">0</span></div>
+      <div class="right">
+        <button class="btn muted" id="shopBtn">Shop</button>
+        <button class="btn" id="startBtn">Start</button>
+      </div>
+    </div>
+
+    <div class="overlay" id="startOverlay">
+      <div class="card">
+        <h2 class="title">SUBWAY RUNNER 3D</h2>
+        <div class="sub">Controls — ← → lanes • ↑ jump • ↓ slide • swipe on mobile</div>
+        <div class="sub" style="margin-top:6px">Speed slowly ramps up to ~10×. Collect coins to buy skins & upgrades!</div>
+        <button class="btn" id="playNow" style="margin-top:12px">Play</button>
+      </div>
+    </div>
+
+    <div class="overlay" id="overOverlay" style="display:none"></div>
+
+    <div class="overlay" id="shopOverlay" style="display:none">
+      <div class="card" style="width:100%;max-width:620px">
+        <h3 class="title" style="display:flex;justify-content:space-between;align-items:center">
+          <span>Shop</span>
+          <button class="btn muted" id="closeShop">Close</button>
+        </h3>
+        <div class="sub">Wallet: <b id="walletText">0</b> coins</div>
+        <h4 style="margin:12px 0 6px">Skins</h4>
+        <div class="grid" id="skinsGrid"></div>
+        <h4 style="margin:14px 0 6px">Upgrades</h4>
+        <div class="grid" id="upgGrid"></div>
+      </div>
+    </div>
+
+    <div class="touch" id="touch"></div>
+  </div>
+
+  <!-- Three.js CDN -->
+  <script src="https://unpkg.com/three@0.158.0/build/three.min.js"></script>
+<script>
+(() => {
+  // ---------- Persistent Data ----------
+  const store = {
+    wallet: +(localStorage.getItem('sr_wallet')||0),
+    best:   +(localStorage.getItem('sr_best')||0),
+    ownedSkins: JSON.parse(localStorage.getItem('sr_skins')||'["Neo Blue"]'),
+    selectedSkin: localStorage.getItem('sr_skin')||'Neo Blue',
+    upgrades: JSON.parse(localStorage.getItem('sr_upgrades')||'{"doubleCoins":false,"magnet":false}')
+  };
+  const save = () => {
+    localStorage.setItem('sr_wallet', store.wallet);
+    localStorage.setItem('sr_best', store.best);
+    localStorage.setItem('sr_skins', JSON.stringify(store.ownedSkins));
+    localStorage.setItem('sr_skin', store.selectedSkin);
+    localStorage.setItem('sr_upgrades', JSON.stringify(store.upgrades));
+  };
+
+  // ---------- DOM ----------
+  const wrap = document.getElementById('game');
+  const scoreEl = document.getElementById('score');
+  const coinsHud = document.getElementById('coins');
+  const bestEl  = document.getElementById('best');
+  const walletText = document.getElementById('walletText');
+  const startBtn = document.getElementById('startBtn');
+  const shopBtn  = document.getElementById('shopBtn');
+  const startOverlay = document.getElementById('startOverlay');
+  const overOverlay  = document.getElementById('overOverlay');
+  const shopOverlay  = document.getElementById('shopOverlay');
+  const skinsGrid = document.getElementById('skinsGrid');
+  const upgGrid   = document.getElementById('upgGrid');
+  const touchZone = document.getElementById('touch');
+  document.getElementById('best').textContent = store.best;
+  document.getElementById('coins').textContent = store.wallet;
+
+  // ---------- Three Base ----------
+  const renderer = new THREE.WebGLRenderer({antialias:true});
+  renderer.shadowMap.enabled = true;
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  wrap.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0b0c10);
+  scene.fog = new THREE.Fog(0x0b0c10, 18, 70);
+
+  const camera = new THREE.PerspectiveCamera(65, 1, 0.1, 220);
+  camera.position.set(0, 5.6, 10);
+  camera.lookAt(0, 1.8, 0);
+
+  function onResize(){
+    const w = wrap.clientWidth, h = wrap.clientHeight;
+    renderer.setSize(w, h, false);
+    camera.aspect = w/h; camera.updateProjectionMatrix();
+  }
+  addEventListener('resize', onResize, false); onResize();
+
+  // Lights
+  const hemi = new THREE.HemisphereLight(0xffffff, 0x20222a, 0.8);
+  scene.add(hemi);
+  const dir = new THREE.DirectionalLight(0xffffff, 0.9);
+  dir.position.set(-4, 7, 6); dir.castShadow = true; dir.shadow.mapSize.set(1024,1024);
+  scene.add(dir);
+
+  // Track
+  const gMat = new THREE.MeshStandardMaterial({color:0x0e1117, roughness:1});
+  const floor = new THREE.Mesh(new THREE.BoxGeometry(12,.3,260), gMat);
+  floor.receiveShadow = true; scene.add(floor);
+
+  // Lane stripes group
+  const stripeMat = new THREE.MeshStandardMaterial({color:0xffffff, emissive:0xffffff, emissiveIntensity:.55});
+  const stripes = new THREE.Group(); scene.add(stripes);
+  for(let i=0;i<28;i++){
+    const z = -i*9;
+    const s1 = new THREE.Mesh(new THREE.BoxGeometry(.16,.05,3.2), stripeMat);
+    const s2 = s1.clone();
+    s1.position.set(-2, .16, z);
+    s2.position.set( 2, .16, z);
+    stripes.add(s1,s2);
+  }
+
+  // Side walls
+  const wallMat = new THREE.MeshStandardMaterial({color:0x10141d, roughness:.92});
+  const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.5,6,260), wallMat);
+  const rightWall = leftWall.clone();
+  leftWall.position.set(-4.25, 2.7, 0);
+  rightWall.position.set(4.25, 2.7, 0);
+  leftWall.receiveShadow = rightWall.receiveShadow = true;
+  scene.add(leftWall,rightWall);
+
+  // ---------- Player ----------
+  const skinMap = {
+    'Neo Blue': 0x39a0ff,
+    'Crimson': 0xff4050,
+    'Lime': 0x88ff55,
+    'Violet': 0xbb66ff
+  };
+  const board = new THREE.Mesh(new THREE.BoxGeometry(1.6,.12,2.2),
+    new THREE.MeshStandardMaterial({color:0xff5050, metalness:.3, roughness:.45}));
+  board.castShadow = board.receiveShadow = true; board.position.y = .6;
+
+  const bodyMat = new THREE.MeshStandardMaterial({color: skinMap[store.selectedSkin]||0x39a0ff, metalness:.2, roughness:.55});
+  const body = new THREE.Mesh(new THREE.BoxGeometry(1.2,1.6,.9), bodyMat);
+  body.position.y = 1.6; body.castShadow = true;
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(.45,24,16),
+    new THREE.MeshStandardMaterial({color:0xffd56a, roughness:.6}));
+  head.position.y = 2.6; head.castShadow = true;
+
+  const player = new THREE.Group();
+  player.add(board, body, head);
+  player.position.set(0,0,8);
+  scene.add(player);
+
+  // Player physics
+  const lanes = [-2.6, 0, 2.6];
+  let curLane = 1, targetX = lanes[1];
+  let vy = 0, onGround = true, sliding = false, slideTimer = 0;
+
+  function jump(){
+    if(!onGround || sliding) return;
+    vy = 0.26; onGround = false;
+  }
+  function slide(){
+    if(!onGround || sliding) return;
+    sliding = true; slideTimer = 0.5;
+    body.scale.y = 0.5; head.visible = false;
+  }
+
+  // ---------- Objects ----------
+  const obstacles = []; // {mesh,type,box}
+  const coins = [];     // {mesh,box}
+  const coinGeom = new THREE.TorusGeometry(.45,.18,12,24);
+  const coinMat = new THREE.MeshStandardMaterial({color:0xffd33d, emissive:0xffd33d, emissiveIntensity:.55});
+
+  const carMats = [
+    new THREE.MeshStandardMaterial({color:0x2194f3, metalness:.25, roughness:.5}),
+    new THREE.MeshStandardMaterial({color:0xeb5757, metalness:.25, roughness:.5}),
+    new THREE.MeshStandardMaterial({color:0x27ae60, metalness:.25, roughness:.5}),
+    new THREE.MeshStandardMaterial({color:0xff8c00, metalness:.25, roughness:.5})
+  ];
+  function makeCar(){
+    const w = 2.0 + Math.random()*0.3, h = 1.2 + Math.random()*0.3, d = 3.6 + Math.random()*0.7;
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), carMats[Math.floor(Math.random()*carMats.length)]);
+    m.castShadow = m.receiveShadow = true;
+    return {mesh:m, type:'car', box:new THREE.Box3()};
+  }
+  function makeTrain(){
+    const m = new THREE.Mesh(new THREE.BoxGeometry(2.4,2.2,4.6),
+      new THREE.MeshStandardMaterial({color:0xc23, metalness:.1, roughness:.7}));
+    m.castShadow = m.receiveShadow = true;
+    return {mesh:m, type:'train', box:new THREE.Box3()};
+  }
+  function makeBarrier(){
+    const m = new THREE.Mesh(new THREE.BoxGeometry(2,1.4,1.2),
+      new THREE.MeshStandardMaterial({color:0x999999, roughness:.9}));
+    m.castShadow = m.receiveShadow = true;
+    return {mesh:m, type:'barrier', box:new THREE.Box3()};
+  }
+  function makeCone(){
+    const m = new THREE.Mesh(new THREE.ConeGeometry(.7,1.2,14),
+      new THREE.MeshStandardMaterial({color:0xff9b31, roughness:.6}));
+    m.castShadow = m.receiveShadow = true;
+    return {mesh:m, type:'cone', box:new THREE.Box3()};
+  }
+  function makeCoin(){
+    const m = new THREE.Mesh(coinGeom, coinMat);
+    m.castShadow = false; return {mesh:m, box:new THREE.Box3()};
+  }
+
+  // ---------- Game State ----------
+  let running = false, spawnTimer = 0, t = 0;
+  let baseSpeed = 0.5;    // starting world speed
+  let speed = baseSpeed;  // current
+  const maxSpeed = baseSpeed * 10; // ~10x cap
+  let progress = 0;       // 0..1 for speed ramp
+  let score = 0, walletRun = 0; // walletRun adds to store.wallet on game over
+  let magnetTimer = 0;    // if upgrade active gives small attraction
+
+  // ---------- Input ----------
+  addEventListener('keydown', e=>{
+    if(!running && ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){ start(); return; }
+    if(!running) return;
+    if(e.key==='ArrowLeft')  curLane = Math.max(0,curLane-1);
+    if(e.key==='ArrowRight') curLane = Math.min(2,curLane+1);
+    if(e.key==='ArrowUp')    jump();
+    if(e.key==='ArrowDown')  slide();
+    targetX = lanes[curLane];
+  });
+  let sx=0, sy=0, swiping=false;
+  touchZone.addEventListener('pointerdown', e=>{ sx=e.clientX; sy=e.clientY; swiping=true; });
+  touchZone.addEventListener('pointerup', e=>{
+    if(!running){ start(); return; }
+    if(!swiping) return; swiping=false;
+    const dx=e.clientX-sx, dy=e.clientY-sy;
+    if(Math.abs(dx)>Math.abs(dy)){
+      if(dx<-20) curLane=Math.max(0,curLane-1);
+      if(dx> 20) curLane=Math.min(2,curLane+1);
+    }else{
+      if(dy<-20) jump();
+      if(dy> 20) slide();
+    }
+    targetX = lanes[curLane];
+  });
+
+  // ---------- Spawn Packs ----------
+  function spawnPack(){
+    const lane = Math.floor(Math.random()*3);
+    const zStart = -60;
+    const r = Math.random();
+    if(r < .35){
+      const t = makeTrain(); t.mesh.position.set(lanes[lane], 1.25, zStart);
+      scene.add(t.mesh); obstacles.push(t);
+    }else if(r < .6){
+      const n = 2 + Math.floor(Math.random()*2);
+      for(let i=0;i<n;i++){ const b = makeBarrier(); b.mesh.position.set(lanes[lane], .7, zStart - i*6); scene.add(b.mesh); obstacles.push(b); }
+    }else if(r < .8){
+      const n = 1 + Math.floor(Math.random()*2);
+      for(let i=0;i<n;i++){ const c = makeCar(); c.mesh.position.set(lanes[lane], .8, zStart - i*10); scene.add(c.mesh); obstacles.push(c); }
+    }else{
+      const n = 7 + Math.floor(Math.random()*4);
+      for(let i=0;i<n;i++){ const c = makeCoin(); c.mesh.position.set(lanes[lane], 1.6 + (i%2? .15:0), zStart - i*4); scene.add(c.mesh); coins.push(c); }
+    }
+  }
+
+  // ---------- UI / Shop ----------
+  function openShop(){
+    if(running) pause();
+    walletText.textContent = store.wallet;
+    renderShop();
+    shopOverlay.style.display = 'grid';
+  }
+  function closeShop(){
+    shopOverlay.style.display = 'none';
+    if(!running && startOverlay.style.display==='none' && overOverlay.style.display==='none') resume();
+  }
+  shopBtn.onclick = openShop;
+  document.getElementById('closeShop').onclick = closeShop;
+  document.getElementById('playNow').onclick = () => start();
+  startBtn.onclick = () => start();
+
+  const skinItems = [
+    {name:'Neo Blue',  price:0,  color:skinMap['Neo Blue']},
+    {name:'Crimson',   price:120, color:skinMap['Crimson']},
+    {name:'Lime',      price:120, color:skinMap['Lime']},
+    {name:'Violet',    price:160, color:skinMap['Violet']}
+  ];
+  const upgItems = [
+    {key:'doubleCoins', label:'Double Coins',  price:250, desc:'All coins count x2 (permanent)'},
+    {key:'magnet',      label:'Magnet',        price:220, desc:'Small coin magnet (permanent)'}
+  ];
+
+  function renderShop(){
+    skinsGrid.innerHTML = '';
+    skinItems.forEach(it=>{
+      const owned = store.ownedSkins.includes(it.name);
+      const selected = store.selectedSkin===it.name;
+      const el = document.createElement('div');
+      el.className='item';
+      el.innerHTML = `
+        <h4>${it.name}</h4>
+        <div class="buyline">
+          <span>${owned ? (selected? 'Selected' : 'Owned') : (it.price+' 🪙')}</span>
+          <button class="btn ${owned?'muted':''}" data-skin="${it.name}">${owned? (selected?'Using':'Use') : 'Buy'}</button>
+        </div>`;
+      const btn = el.querySelector('button');
+      btn.onclick = ()=>{
+        if(!store.ownedSkins.includes(it.name)){
+          if(store.wallet < it.price) return toast('Not enough coins!');
+          store.wallet -= it.price; store.ownedSkins.push(it.name); save();
+        }
+        store.selectedSkin = it.name;
+        body.material.color.setHex(skinMap[it.name]);
+        walletText.textContent = store.wallet;
+        document.getElementById('coins').textContent = store.wallet;
+        save(); renderShop();
+      };
+      skinsGrid.appendChild(el);
+    });
+
+    upgGrid.innerHTML = '';
+    upgItems.forEach(u=>{
+      const owned = !!store.upgrades[u.key];
+      const div = document.createElement('div');
+      div.className='item';
+      div.innerHTML = `
+        <h4>${u.label}</h4>
+        <div class="sub" style="margin:4px 0 8px">${u.desc}</div>
+        <div class="buyline">
+          <span>${owned? 'Owned' : (u.price+' 🪙')}</span>
+          <button class="btn ${owned?'muted':''}" data-upg="${u.key}">${owned?'Owned':'Buy'}</button>
+        </div>`;
+      const btn = div.querySelector('button');
+      btn.onclick = ()=>{
+        if(owned) return;
+        if(store.wallet < u.price) return toast('Not enough coins!');
+        store.wallet -= u.price; store.upgrades[u.key] = true; save();
+        walletText.textContent = store.wallet;
+        document.getElementById('coins').textContent = store.wallet;
+        renderShop(); toast('Purchased: '+u.label);
+      };
+      upgGrid.appendChild(div);
+    });
+  }
+
+  function toast(msg){
+    const t = document.createElement('div');
+    t.textContent = msg;
+    t.style.cssText='position:absolute;left:50%;top:16px;transform:translateX(-50%);background:rgba(0,0,0,.7);'+
+      'border:1px solid rgba(255,255,255,.12);padding:8px 12px;border-radius:10px;z-index:9';
+    wrap.appendChild(t); setTimeout(()=>{t.remove()},1200);
+  }
+
+  // ---------- Game Flow ----------
+  function resetState(){
+    // clear scene objects
+    obstacles.forEach(o=>scene.remove(o.mesh)); obstacles.length=0;
+    coins.forEach(o=>scene.remove(o.mesh)); coins.length=0;
+    // reset player & world
+    player.position.set(0,0,8);
+    body.scale.y = 1; head.visible = true; onGround = true; vy=0; sliding=false; slideTimer=0;
+    curLane = 1; targetX = lanes[1];
+    // speed ramp reset
+    baseSpeed = 0.5; progress = 0; speed = baseSpeed; t=0;
+    score = 0; walletRun = 0;
+    magnetTimer = store.upgrades.magnet ? Infinity : 0; // permanent small magnet if upgraded
+    coinsHud.textContent = store.wallet;
+  }
+
+  function start(){
+    closeShop();
+    resetState();
+    startOverlay.style.display = 'none';
+    overOverlay.style.display = 'none';
+    running = true;
+  }
+  function pause(){ running = false; }
+  function resume(){ if(startOverlay.style.display==='none' && overOverlay.style.display==='none') running = true; }
+
+  function gameOver(){
+    running = false;
+    // add run coins to wallet
+    store.wallet += walletRun; walletRun = 0;
+    // best score
+    store.best = Math.max(store.best, Math.floor(score));
+    bestEl.textContent = store.best;
+    coinsHud.textContent = store.wallet; walletText.textContent = store.wallet;
+    save();
+
+    overOverlay.innerHTML = `
+      <div class="card">
+        <h2 class="title">Game Over!</h2>
+        <div class="sub">Score: <b>${Math.floor(score)}</b> • Coins earned: <b>${store.upgrades.doubleCoins? '(x2) ':''}${store.wallet}</b></div>
+        <div class="sub" style="margin-top:6px">Best: <b>${store.best}</b> • Wallet: <b>${store.wallet}</b></div>
+        <div style="display:flex;gap:8px;justify-content:center;margin-top:12px">
+          <button class="btn" id="againBtn">Restart</button>
+          <button class="btn muted" id="shopFromOver">Shop</button>
+        </div>
+      </div>`;
+    overOverlay.style.display = 'grid';
+    document.getElementById('againBtn').onclick = start;
+    document.getElementById('shopFromOver').onclick = openShop;
+  }
+
+  // ---------- Main Loop ----------
+  let last = performance.now();
+  function loop(now=0){
+    requestAnimationFrame(loop);
+    const dt = Math.min(0.033, (now-last)/1000); last = now;
+
+    // background motion (always)
+    stripes.children.forEach(s=>{
+      s.position.z += speed*10*dt;
+      if(s.position.z > 9) s.position.z -= 9*28;
+    });
+    floor.position.z += speed*10*dt; if(floor.position.z > 40) floor.position.z = 0;
+
+    // idle render too
+    update(dt);
+    renderer.render(scene, camera);
+  }
+
+  function update(dt){
+    if(!running) return;
+    t += dt;
+
+    // speed ramp up to ~10x over time
+    progress = Math.min(1, progress + dt*0.035); // ~30s to cap
+    speed = baseSpeed + (maxSpeed - baseSpeed) * easeOutQuad(progress);
+
+    // score and HUD
+    score += (10*speed)*dt;
+    scoreEl.textContent = Math.floor(score);
+
+    // player easing to lane
+    player.position.x += (targetX - player.position.x) * Math.min(1, dt*8);
+
+    // jump/slide physics
+    if(!onGround){ vy -= 0.9*dt; player.position.y += vy; if(player.position.y<=0){ player.position.y=0; onGround=true; vy=0; } }
+    if(sliding){ slideTimer -= dt; if(slideTimer<=0){ sliding=false; body.scale.y=1; head.visible=true; } }
+
+    // spawn cadence tightens with speed
+    spawnTimer -= dt;
+    if(spawnTimer <= 0){
+      spawnPack();
+      spawnTimer = Math.max(0.55, 1.4 - speed*0.08);
+    }
+
+    // animate coins
+    coins.forEach(c=> c.mesh.rotation.y += 3*dt);
+
+    // coin magnet (small radius)
+    if(magnetTimer > 0){
+      const radius = 2.6; // small, balanced
+      coins.forEach(c=>{
+        const v = new THREE.Vector3().subVectors(player.position, c.mesh.position);
+        const d = v.length();
+        if(d < radius){
+          v.normalize().multiplyScalar((radius - d) * 6 * dt);
+          c.mesh.position.add(v);
+        }
+      });
+      if(magnetTimer !== Infinity){ magnetTimer -= dt; }
+    }
+
+    // advance objects + collisions
+    const pBox = new THREE.Box3().setFromObject(player);
+    for(let i=obstacles.length-1;i>=0;i--){
+      const o = obstacles[i];
+      // tiny bob motion to feel alive
+      if(o.type==='car'){ o.mesh.position.y = 0.8 + Math.sin(performance.now()/220 + i)*0.06; }
+      if(o.type==='cone'){ o.mesh.rotation.y += 0.6*dt; }
+      o.mesh.position.z += speed*10*dt;
+      o.box.setFromObject(o.mesh);
+      if(o.mesh.position.z > 12){ scene.remove(o.mesh); obstacles.splice(i,1); continue; }
+      if(pBox.intersectsBox(o.box)){
+        if(o.type==='cone' && sliding) continue; // slide under cones
+        return gameOver();
+      }
+    }
+    for(let i=coins.length-1;i>=0;i--){
+      const o = coins[i];
+      o.mesh.position.z += speed*10*dt;
+      o.box.setFromObject(o.mesh);
+      if(o.mesh.position.z > 12){ scene.remove(o.mesh); coins.splice(i,1); continue; }
+      if(pBox.intersectsBox(o.box)){
+        const earn = store.upgrades.doubleCoins ? 2 : 1;
+        store.wallet += earn; walletRun += earn;
+        coinsHud.textContent = store.wallet;
+        scene.remove(o.mesh); coins.splice(i,1);
+      }
+    }
+
+    // follow camera
+    camera.position.x += (player.position.x - camera.position.x)*0.06;
+    camera.lookAt(player.position.x, player.position.y+1.6, player.position.z-6);
+  }
+
+  function easeOutQuad(x){ return 1 - (1-x)*(1-x); }
+
+  loop();
+
+  // ---------- Helpers ----------
+  // Initial shop render (so buttons work before first open)
+  renderShop();
+
+})();
+</script>
+</body>
+</html>
